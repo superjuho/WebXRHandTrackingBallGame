@@ -1,12 +1,13 @@
 {
-  "name": "webxr-hand-tracking-ball-game",
+  "name": "webxr-mr-ball-game-local",
   "version": "1.0.0",
-  "description": "Quest 3 Hand Tracked Ball Throwing Game",
+  "description": "Quest 3 Local Network MR Game",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "dev": "node server.js"
   },
   "dependencies": {
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "qrcode-terminal": "^0.12.0"
   }
 }
