@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebXR MR Passthrough Ball Game</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: transparent; font-family: sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+        import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+
+        let scene, camera, renderer;
+        let ball;
+        let isHolding = false;
+        let hasBeenTouched = false; // Prevents gravity until first physical grab
+        let activeHand = null; 
+        
+        const gravity = -9.8;
+        let ballVelocity = new THREE.Vector3(0, 0, 0);
+        let previousHandPosition = new THREE.Vector3();
+        const clock = new THREE.Clock();
+
+        init();
+
+        function init() {
+            scene = new THREE.Scene();
+            
+            // CRITICAL FOR PASSTHROUGH: Scene background must stay null/transparent
+            scene.background = null; 
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+            
+            // Default floor height configuration
+            camera.position.set(0, 1.6, 0);
+
+            // Lighting (adjusted to blend cleanly with real-world passthrough)
+            const ambient = new THREE.AmbientLight(0xffffff, 0.9);
+            scene.add(ambient);
+            const directional = new THREE.DirectionalLight(0xffffff, 0.6);
+            directional.position.set(1, 5, 2);
+            scene.add(directional);
+
+            // Virtual Target Grid floating in space (No solid floor so you can see your real room)
+            const targetVisual = new THREE.Mesh(
+                new THREE.BoxGeometry(1, 1, 0.05),
+                new THREE.MeshStandardMaterial({ color: 0x00ff88, wireframe: true })
+            );
+            targetVisual.position.set(0, 1.5, -3); // 3 meters out, floating at eye level
+            scene.add(targetVisual);
+
+            // The Throwable Ball
+            ball = new THREE.Mesh(
+                new THREE.SphereGeometry(0.06, 32, 32),
+                new THREE.MeshStandardMaterial({ color: 0xff3333, metalness: 0.2, roughness: 0.2 })
+            );
+            
+            // Initial static placement: 0.5 meters in front of the camera's default starting position
+            ball.position.set(0, 1.3, -0.5);
+            scene.add(ball);
+
+            // Renderer Engine Setup with Alpha (transparency) enabled
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // Request Passthrough feature sets along with local floor references
+            document.body.appendChild(VRButton.createButton(renderer, {
+                requiredFeatures: ['hand-tracking', 'local-floor'],
+                optionalFeatures: ['layers'] 
+            }));
+
+            // Tracked Hands Setup
+            const handModelFactory = new XRHandModelFactory();
+
+            const hand1 = renderer.xr.getController(0);
+            scene.add(hand1);
+            const handMesh1 = handModelFactory.createHandModel(hand1, "mesh");
+            hand1.add(handMesh1);
+
+            const hand2 = renderer.xr.getController(1);
+            scene.add(hand2);
+            const handMesh2 = handModelFactory.createHandModel(hand2, "mesh");
+            hand2.add(handMesh2);
+
+            window.addEventListener('resize', onWindowResize);
+            renderer.setAnimationLoop(tick);
+        }
+
+        function resetBall() {
+            // Dynamically calculate camera direction to place the ball 0.5m in front of where you look
+            const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            
+            ball.position.copy(camera.position).addScaledVector(forward, 0.5);
+            // Lock height to an accessible chest level if you look drastically up or down
+            ball.position.y = Math.max(1.0, Math.min(ball.position.y, 1.6)); 
+
+            ballVelocity.set(0, 0, 0);
+            isHolding = false;
+            hasBeenTouched = false; // Freeze gravity physics again on reset
+            activeHand = null;
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function tick() {
+            const dt = clock.getDelta();
+            const deltaTime = Math.min(dt, 0.1); 
+
+            processMRPhysics(deltaTime);
+            renderer.render(scene, camera);
+        }
+
+        function processMRPhysics(dt) {
+            const xrSession = renderer.xr.getSession();
+            
+            if (xrSession) {
+                let handProximityTarget = null;
+
+                for (const inputSource of xrSession.inputSources) {
+                    if (inputSource.hand) {
+                        const handIdx = inputSource.handedness === 'left' ? 0 : 1;
+                        const controller = renderer.xr.getController(handIdx);
+                        const dist = ball.position.distanceTo(controller.position);
+                        
+                        // Grab window boundary
+                        if (dist < 0.12) {
+                            handProximityTarget = controller;
+                        }
+                    }
+                }
+
+                // Initial or subsequent Grab Action
+                if (!isHolding && handProximityTarget) {
+                    isHolding = true;
+                    hasBeenTouched = true; // Gravity engine unlocked permanently for this throw lifetime
+                    activeHand = handProximityTarget;
+                    previousHandPosition.copy(activeHand.position);
+                }
+
+                // Dragging / Tracking hand motion
+                if (isHolding && activeHand) {
+                    const currentHandPos = activeHand.position;
+                    ballVelocity.subVectors(currentHandPos, previousHandPosition).divideScalar(dt);
+                    previousHandPosition.copy(currentHandPos);
+
+                    ball.position.copy(currentHandPos);
+
+                    // Threshold to register a clean snap release/throw
+                    if (ballVelocity.length() > 4.0) { 
+                        isHolding = false;
+                        activeHand = null;
+                    }
+                }
+            }
+
+            // Physics calculation block
+            if (!isHolding) {
+                if (hasBeenTouched) {
+                    // Only apply physics forces if the ball has been interactively touched
+                    ballVelocity.y += gravity * dt;
+                    ball.position.addScaledVector(ballVelocity, dt);
+
+                    // Bound protection (reset if it bounces past floor or wanders away)
+                    if (ball.position.y < 0.06) {
+                        ball.position.y = 0.06;
+                        ballVelocity.y *= -0.5; // Absorb bounce impacts
+                        ballVelocity.x *= 0.8;
+                        ballVelocity.z *= 0.8;
+                    }
+
+                    // Reset out of bounds conditions
+                    if (ball.position.distanceTo(camera.position) > 10 || ball.position.y < -1) {
+                        resetBall();
+                    }
+                } else {
+                    // Pre-interaction floating step: gently sway ball in space so it doesn't look totally dead
+                    ball.position.y += Math.sin(clock.getElapsedTime() * 2) * 0.0003;
+                }
+            }
+        }
+    </script>
+</body>
+</html>

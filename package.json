@@ -1,0 +1,12 @@
+{
+  "name": "webxr-hand-tracking-ball-game",
+  "version": "1.0.0",
+  "description": "Quest 3 Hand Tracked Ball Throwing Game",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
